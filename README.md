@@ -6,8 +6,7 @@
 
 A free, standalone Windows app (also runs on Linux and macOS with Python) that turns a game controller
 into a pendant for manual milling: continuous jogging with sticks, triggers and D-pad, exact step moves,
-zeroing, centre finding and an optional power feed - with a live view of the controller and the machine
-position.
+zeroing, centre finding and an optional power feed.
 
 ![JogPad CNC with an Xbox controller](docs/screenshot_xbox.png)
 
@@ -48,6 +47,7 @@ position.
 - Works with **Grbl 1.1, grblHAL and FluidNC** over USB, port found automatically
 
 ![JogPad CNC with a PlayStation controller](docs/screenshot_ps.png)
+
 
 ![Control scheme for Xbox and PlayStation](docs/controls.png)
 
