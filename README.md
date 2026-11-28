@@ -20,7 +20,7 @@ zeroing, centre finding and an optional power feed.
   moves in the direction you expect.
 - Releasing a button or stick stops the machine immediately. Jog moves are also only ever queued
   0.15 seconds ahead, so if the app, the PC or the controller connection freezes, the machine runs out of
-  moves and stops by itself after at most 0.15 s of travel - but don't rely on that alone.
+  moves and stops by itself after at most 0.15 s of travel (but don't rely on that alone).
 - Jogging only stops at the end of travel if **homing and soft limits** are set up on your board.
   Without them, the app will happily jog into the end stops.
 - Use at your own risk (see License).
@@ -84,11 +84,11 @@ Check these in your usual G-code sender first:
 
 | Setting | What it does |
 |---|---|
-| `$100` `$101` `$102` | Steps per mm - decides whether 1 mm is really 1 mm. Check with calipers. |
-| `$110` `$111` `$112` | Max speed per axis (mm/min). The board never moves faster than this, whatever the app asks for. |
-| `$120` `$121` `$122` | Acceleration (mm/s²). Low values make stops and direction changes feel slow. |
-| `$140`... (grblHAL with Trinamic drivers) | Motor current - set it for your motors, not in this app. |
-| `$20` `$22` `$130`-`$132` | Soft limits, homing and travel - needed if jogging should stop before the end stops. |
+| `$100` `$101` `$102` | Steps per mm... decides whether 1 mm is really 1 mm. Check with a dial indicator. |
+| `$110` `$111` `$112` | Max speed per axis (mm/min)... The board never moves faster than this, whatever the app asks for. |
+| `$120` `$121` `$122` | Acceleration (mm/s²)... Low values make stops and direction changes feel slow. |
+| `$140`... (grblHAL with Trinamic drivers) | Motor current... set it for your motors, not in this app. |
+| `$20` `$22` `$130`-`$132` | Soft limits, homing and travel... needed if jogging should stop before the end stops. |
 
 ---
 
@@ -134,9 +134,7 @@ the machine is moving, and **B / ○** cancels a zero that is still being held.
 **Tool radius:** when you touch an edge with the cutter or an edge finder, the spindle centre is one
 radius away from that edge. Jog by the radius before zeroing (e.g. 3 mm for a 6 mm end mill), or
 include it in your CAM setup. For Z, account for the paper or feeler gauge you touch off with.
-Centre finding doesn't need this - the radius cancels out because both edges are touched the same way.
-
-Tip: touch both edges while moving in the same direction, so backlash doesn't end up in the result.
+Centre finding doesn't need this (radius cancels out because both edges are touched the same way).
 
 ### Power feed (optional)
 
@@ -144,29 +142,28 @@ Enable it in **Settings → Advanced**. Hold a D-pad direction, then press LB + 
 feeds in that direction at the D-pad speed and you can let go of everything. A red banner shows while it
 runs. **B / ○**, the Xbox / PS button, disarming or any machine alarm stops it. X and Y only.
 
-### Spindle control (optional, pre-release - testers wanted!)
+### Spindle control (optional, pre-release: testers wanted!)
 
 For spindles that are switched and speed-controlled by the board (PWM, relay or VFD set up in your firmware).
 Enable it in **Settings → Advanced** and set the start speed. Hold the left stick click (L3) for 1 second to
 switch the spindle on (only while armed and standing still); press **L3 + B / ○** to switch it off. While
 holding L3, the D-pad changes the speed by ±10 % / ±1 % (the board limits overrides to 10-200 % and to its
 max spindle speed `$30`). Holding L3 never switches a running spindle off, so adjusting the speed is safe.
-The status panel shows the spindle speed and override under the coordinates. **B / ○ stops motion only, not the spindle** - like a feed
-hold on a real machine.
+The status panel shows the spindle speed and override under the coordinates. **B / ○ stops motion only, not the spindle**.
 
 Board setup: max spindle speed `$30` (FluidNC: config file) must be set, and laser mode must be off (`$32=0`),
 otherwise the spindle only runs while the machine moves.
 
 **Safety stop:** if the controller disconnects (cable, batteries, Bluetooth) or the app window loses
 focus (another window, the Xbox Game Bar), all motion stops, power feed ends and the app disarms.
-Nothing resumes by itself - you have to arm again. Note: with Bluetooth, the operating system needs a
-second or two to notice a controller that died (e.g. batteries pulled); a USB cable is detected instantly.
+Nothing resumes by itself, you have to arm again. Note: with Bluetooth, the operating system needs a
+second or two to notice a controller that died; a USB cable is detected instantly.
 With spindle control enabled, the spindle is switched off
 too, **but only after the machine has stopped moving** (at least 1 s and the board reporting Idle), so the
 cutter never stops while it is still feeding. Closing the app does the same.
 
 ⚠ Motion stops by itself even if the PC or USB link dies (the queued moves simply run out). The spindle does
-**not** - "spindle off" has to reach the board. If the PC or cable fails, only your hardware E-stop stops it.
+**not**, "spindle off" has to reach the board. If the PC or cable fails, only your hardware E-stop stops it.
 
 **Highly recommended:** switch off the overlays that grab the Xbox / PS button, so a stray press can't
 interrupt you mid-cut: *Windows Settings → Gaming → Xbox Game Bar →* turn off *"Open Xbox Game Bar using
