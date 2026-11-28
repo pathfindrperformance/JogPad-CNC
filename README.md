@@ -27,6 +27,8 @@ zeroing, centre finding and an optional power feed.
 
 ---
 
+![Control scheme for Xbox and PlayStation](docs/controls.png)
+
 ## Features
 
 - **Continuous jogging** - D-pad (constant speed), left stick (fast), right stick (fine),
@@ -47,9 +49,6 @@ zeroing, centre finding and an optional power feed.
 - Works with **Grbl 1.1, grblHAL and FluidNC** over USB, port found automatically
 
 ![JogPad CNC with a PlayStation controller](docs/screenshot_ps.png)
-
-
-![Control scheme for Xbox and PlayStation](docs/controls.png)
 
 ---
 
