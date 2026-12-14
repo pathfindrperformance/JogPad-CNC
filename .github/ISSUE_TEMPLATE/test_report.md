@@ -5,7 +5,7 @@ title: "Test report: <board> / <firmware> / <controller>"
 labels: test report
 ---
 
-**JogPad CNC version:** (shown top right in the app, e.g. v0.91)
+**JogPad CNC version:** (shown top right in the app, e.g. v0.92)
 
 **Result:** works / partly works / doesn't work
 
@@ -16,6 +16,7 @@ labels: test report
 **Shown in the app under the machine state:** (e.g. "COM5 · grblHAL · Xbox Series X Controller")
 
 **Controller + connection:** (e.g. Xbox Series X via Bluetooth, DualSense via USB)
+**Board connection:** USB / WiFi
 
 **What worked:**
 - [ ] Machine found automatically
@@ -27,6 +28,9 @@ labels: test report
 - [ ] Power feed (if enabled)
 - [ ] Spindle on / off / RPM override (if enabled)
 - [ ] Alarm unlock (hold Menu / Options 2 s)
+- [ ] Travel limits (if enabled)
+- [ ] Return to zero (if enabled)
+- [ ] WiFi connection (FluidNC)
 - [ ] Settings panel
 
 **What didn't work / what happened instead:**
