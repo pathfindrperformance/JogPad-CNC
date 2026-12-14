@@ -1,4 +1,4 @@
-# JogPad CNC v0.91
+# JogPad CNC v0.92
 
 > **Pre-release for testing.** Everything works on the author's machine; please report how it works on yours.
 
@@ -21,8 +21,8 @@ zeroing, centre finding and an optional power feed.
 - Releasing a button or stick stops the machine immediately. Jog moves are also only ever queued
   0.15 seconds ahead, so if the app, the PC or the controller connection freezes, the machine runs out of
   moves and stops by itself after at most 0.15 s of travel (but don't rely on that alone).
-- Jogging only stops at the end of travel if **homing and soft limits** are set up on your board.
-  Without them, the app will happily jog into the end stops.
+- Jogging only stops at the end of travel if **homing and soft limits** are set up on your board, or if you
+  set up JogPad's own **travel limits** (see below). Without either, the app will happily jog into the end stops.
 - Use at your own risk (see License).
 
 ---
@@ -41,12 +41,15 @@ zeroing, centre finding and an optional power feed.
 - **Axis lock** - sticks move only the axis they are pushed furthest along (for straight cuts)
 - **Power feed** (optional) - constant feed in X or Y until you press stop, like on a manual mill
 - **Spindle control** (optional) - spindle on / off and speed override from the controller
+- **Travel limits** (optional) - virtual end stops for machines without limit switches; jogs, steps and the
+  power feed stop at the edge of the travel with a short buzz
+- **Return to zero** (optional) - hold a button combo: Z goes up to a safe height, X / Y move to 0, then Z goes down to 0
 - **Settings panel** - speeds, step sizes, directions, deadzones, response curves, all saved to `config.json`
 - **Control scheme** - hover over "Controls ?" to see what every button does with your current settings
 - **Message log** - the latest messages under the machine state; scroll with the mouse wheel for older ones
 - **Xbox and PlayStation layouts** - picked automatically from the controller, with the right button
   names and symbols everywhere
-- Works with **Grbl 1.1, grblHAL and FluidNC** over USB, port found automatically
+- Works with **Grbl 1.1, grblHAL and FluidNC** over USB (port found automatically), FluidNC also over **WiFi**
 
 ![JogPad CNC with a PlayStation controller](docs/screenshot_ps.png)
 
@@ -73,6 +76,13 @@ The window can be resized to any shape; **F11** switches to full screen (F11 or 
 1. Install Python 3.10 or newer.
 2. `pip install -r requirements.txt` (installs `pygame-ce` and `pyserial`)
 3. `python jogpad_cnc.pyw` (on Windows you can also just double-click the file)
+
+### FluidNC over WiFi
+
+In **Settings → Connection**, set **Port** to `WiFi` (click the port box until it shows WiFi) and enter the
+board's IP address under **WiFi Address**, e.g. `192.168.1.50` (telnet port 23 is used unless you add one,
+e.g. `192.168.1.50:2323`). Over WiFi the app queues 0.3 s of jog moves instead of 0.15 s to ride out network
+hiccups, so the machine coasts a little further after you let go and stops later if the connection drops.
 
 ---
 
@@ -111,6 +121,8 @@ Check these in your usual G-code sender first:
 | Spindle on (if enabled) | hold left stick click (L3) 1 s | hold left stick click (L3) 1 s |
 | Spindle off (if enabled) | L3 + B | L3 + ○ |
 | Spindle speed (if enabled) | L3 + D-pad: up / down ±10 %, right / left ±1 % | same |
+| Set travel limits (if enabled, disarmed) | hold **View** + **Menu** | hold **Create** + **Options** |
+| Return to zero (if enabled) | hold **View** + **A** (moves only while held) | hold **Create** + **✕** |
 
 Directions for zeroing: left / right = X, up / down = Y, LB / RB (L1 / R1) = Z.
 
@@ -140,6 +152,31 @@ Centre finding doesn't need this (radius cancels out because both edges are touc
 Enable it in **Settings → Advanced**. Hold a D-pad direction, then press LB + RB (L1 + R1): the machine
 feeds in that direction at the D-pad speed and you can let go of everything. A red banner shows while it
 runs. **B / ○**, the Xbox / PS button, disarming or any machine alarm stops it. X and Y only.
+
+### Travel limits (optional)
+
+Virtual end stops for machines without limit switches. Enable them in **Settings → Advanced** and enter
+the travel of each axis. Then, every time you start:
+
+1. Jog to the corner where the X and Y readings are lowest, with Z all the way up.
+2. Disarm and hold **View + Menu** (Create + Options) until the long buzz; the status panel shows **LIMITS SET**.
+
+From then on every jog, step and power feed is cut off at the edge of the travel window, with a short buzz
+when an axis reaches it. The window is measured from the machine position, so zeroing your work
+coordinates doesn't move it. The board forgets its position when it restarts or the connection is lost,
+so the app then shows **LIMITS NOT SET** until you set them again.
+
+With homing switches and the board's own soft limits (`$20=1`, `$22=1`, `$130`-`$132`) you don't need this:
+the board stops the jog itself, and the app buzzes when that happens.
+
+### Return to zero (optional)
+
+Enable it in **Settings → Advanced** and set the safe height (default 5 mm). Hold **View + A**
+(Create + ✕): Z first goes up to the safe height above work zero (or stays where it is if it's already
+higher), then X and Y move to 0, then Z goes down to 0. It only moves while you hold both buttons;
+let go to stop. X / Y move at the left stick's max speed, Z at the triggers' max speed. Travel limits
+apply here too: if the safe height is above the Z travel limit, return to zero doesn't start and the
+message log says why.
 
 ### Spindle control (optional, pre-release: testers wanted!)
 
@@ -179,7 +216,8 @@ Values are checked: anything outside the allowed range snaps to the nearest limi
 
 | Setting | Default | Notes |
 |---|---|---|
-| Port / Baud Rate | auto / 115200 | "auto" searches all ports for a Grbl-type board |
+| Port / Baud Rate | auto / 115200 | "auto" searches all ports for a Grbl-type board; "WiFi" uses the WiFi address |
+| WiFi Address | (empty) | FluidNC board's IP address, optionally with `:port` |
 | Layout | auto | auto / xbox / ps |
 | Stick / Trigger Deadzone | 0.25 / 0.01 | raise the stick deadzone if the machine creeps with the sticks released |
 | Invert X / Y / Z | off | not inverted: right = X+, up = Y+, RB / RT = Z+ |
@@ -187,6 +225,8 @@ Values are checked: anything outside the allowed range snaps to the nearest limi
 | D-pad / bumpers | 300 / 150 mm/min | |
 | Left stick / right stick / triggers | 0-600 / 0-60 / 0-400 mm/min | min - max; a min > 0 makes the machine start moving right away |
 | Spindle control / speed | off / 10000 rpm | start speed for "spindle on" |
+| Travel limits / X / Y / Z | off / 100 / 50 / 50 mm | travel measured from the reference corner (X / Y lowest, Z top) |
+| Return to zero / safe height | off / 5 mm | height above work zero for the X / Y move |
 | Background / Accent Colour | #121418 / #FFAA28 | click to open the colour picker: colour map, brightness slider and a `#RRGGBB` field |
 | Response curve | 3.5 sticks / 4.5 triggers | 1 = linear ... 5 = finest control at low speed (see the plots at the bottom of the panel) |
 
@@ -203,6 +243,9 @@ Values are checked: anything outside the allowed range snaps to the nearest limi
 | Stops and reversing feel slow | Raise the acceleration `$120`-`$122` if your motors can handle it. |
 | "Grbl 0.9 has no jogging" | Update the board firmware to Grbl 1.1, grblHAL or FluidNC. |
 | Machine in Alarm (limit switch hit, homing required) | Disarm, then hold Menu / Options for 2 s to unlock (`$X`). After a limit hit the position may be off - re-home if your machine has switches. |
+| "LIMITS NOT SET" | The board restarted or reconnected and forgot its position: jog to the reference corner and set the limits again. |
+| Jog stops before the edge I expected | Travel limits are cutting it off: check the travel values and the reference corner. |
+| WiFi doesn't connect | Check the IP address (shown on the FluidNC web page or in its boot messages) and that telnet is enabled on the board. |
 | Xbox button opens the Game Bar | Not used by this app; you can switch that off in Windows settings. |
 
 ---

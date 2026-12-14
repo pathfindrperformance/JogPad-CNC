@@ -1,5 +1,5 @@
 """
-JogPad CNC v0.91 - jog a Grbl / grblHAL / FluidNC machine with an Xbox or PlayStation controller.
+JogPad CNC v0.92 - jog a Grbl / grblHAL / FluidNC machine with an Xbox or PlayStation controller.
 
 Run:    close your G-code sender first (one program per COM port), then start this file.
 Needs:  pip install pygame-ce pyserial
@@ -26,7 +26,7 @@ import serial.tools.list_ports
 # ================================================================================================
 
 DEFAULTS = {
-    "connection": {"com_port": "auto", "baud": 115200},
+    "connection": {"com_port": "auto", "baud": 115200, "wifi_address": ""},
     "controller": {"layout": "auto", "stick_deadzone": 0.25, "trigger_deadzone": 0.01},
     # not inverted: right = X+, up = Y+, RB / RT = Z+
     "directions": {"invert_x": False, "invert_y": False, "invert_z": False},
@@ -36,12 +36,14 @@ DEFAULTS = {
     "response": {"stick_curve": 3.5, "trigger_curve": 4.5},
     "advanced": {"segment_time": 0.05, "lead_time": 0.15, "poll_interval": 0.04},
     "safety": {"disable_limits": False},
-    "features": {"power_feed": False, "spindle": False, "spindle_rpm": 10000},
+    "features": {"power_feed": False, "spindle": False, "spindle_rpm": 10000,
+                 "travel_limits": False, "travel_x": 100.0, "travel_y": 50.0, "travel_z": 50.0,
+                 "return_to_zero": False, "safe_height": 5.0},
     "ui": {"background": "#121418", "accent": "#FFAA28"},
 }
 # (min, max) for numbers, a tuple of choices, bool, str or "hex" (#RRGGBB)
 LIMITS = {
-    "connection": {"com_port": str, "baud": (9600, 2000000)},
+    "connection": {"com_port": str, "baud": (9600, 2000000), "wifi_address": str},
     "controller": {"layout": ("auto", "xbox", "ps"), "stick_deadzone": (0.0, 0.9),
                    "trigger_deadzone": (0.0, 0.5)},
     "directions": {"invert_x": bool, "invert_y": bool, "invert_z": bool},
@@ -53,7 +55,9 @@ LIMITS = {
     "response": {"stick_curve": (1.0, 5.0), "trigger_curve": (1.0, 5.0)},
     "advanced": {"segment_time": (0.02, 0.2), "lead_time": (0.05, 0.5), "poll_interval": (0.02, 0.2)},
     "safety": {"disable_limits": bool},
-    "features": {"power_feed": bool, "spindle": bool, "spindle_rpm": (1, 60000)},
+    "features": {"power_feed": bool, "spindle": bool, "spindle_rpm": (1, 60000),
+                 "travel_limits": bool, "travel_x": (1, 2000), "travel_y": (1, 2000), "travel_z": (1, 2000),
+                 "return_to_zero": bool, "safe_height": (0.5, 100)},
     "ui": {"background": "hex", "accent": "hex"},
 }
 # ranges used instead of LIMITS when safety.disable_limits is on
@@ -63,7 +67,8 @@ LOOSE = {
               "top_button_mm": (0.0001, 1000), "feed": (1, 100000)},
     "jog_speeds": {k: (0 if k.endswith("_min") else 1, 100000) for k in DEFAULTS["jog_speeds"]},
     "response": {"stick_curve": (0.5, 5.5), "trigger_curve": (0.5, 5.5)},
-    "features": {"spindle_rpm": (1, 200000)},
+    "features": {"spindle_rpm": (1, 200000), "travel_x": (0.1, 100000), "travel_y": (0.1, 100000),
+                 "travel_z": (0.1, 100000), "safe_height": (0.1, 10000)},
 }
 CONFIG_WARNINGS = []
 
@@ -174,10 +179,15 @@ def apply_config(cfg):
     global CFG, COM_PORT, BAUD, CONTROLLER_LAYOUT, STICK_DEADZONE, TRIGGER_DEADZONE
     global STEPS, STEP_FEED, DIR_KEYS, SX, SY, SZ, DPAD_FEED, BUMPER_FEED, LS_MAX, RS_MAX, TRIG_MAX
     global LS_MIN, RS_MIN, TRIG_MIN
-    global STICK_CURVE, TRIG_CURVE, SEG_DT, LEAD, POLL_DT
+    global STICK_CURVE, TRIG_CURVE, SEG_DT, LEAD, POLL_DT, WIFI
     CFG = cfg
     c = cfg["connection"]
     COM_PORT = None if c["com_port"].lower() == "auto" else c["com_port"]
+    # WiFi = FluidNC telnet (raw Grbl protocol over TCP, port 23 unless given as address:port)
+    WIFI = None
+    if c["com_port"] == "WiFi":
+        host, _, port = c["wifi_address"].strip().partition(":")
+        WIFI = (host, int(port) if port.isdigit() else 23)
     BAUD = int(c["baud"])
     c = cfg["controller"]
     CONTROLLER_LAYOUT, STICK_DEADZONE, TRIGGER_DEADZONE = c["layout"], c["stick_deadzone"], c["trigger_deadzone"]
@@ -203,12 +213,14 @@ apply_config(load_config())
 # Fixed behaviour
 # ================================================================================================
 
-VERSION = "0.91"
+VERSION = "0.92"
 
 # VIEW / Create + direction: tap = zero, hold CENTRE_HOLD = halve the reading (X / Y)
 ZERO_KEYS = {"LEFT": "X", "RIGHT": "X", "UP": "Y", "DOWN": "Y", "LB": "Z", "RB": "Z"}
 CENTRE_HOLD = 2.0
 UNLOCK_HOLD = 2.0
+LIMIT_SET_HOLD = 1.0
+WIFI_LEAD = 0.3          # s of jog moves queued ahead over WiFi (covers network hiccups)
 SPINDLE_HOLD = 1.0
 SPINDLE_OFF_DELAY = 1.0
 # Grbl real-time spindle overrides: +10 / -10 / +1 / -1 %
@@ -416,6 +428,9 @@ class Grbl:
         self.spindle_rpm = 0
         self.spindle_ov = 100
         self.reset_needed = False
+        self.net = False
+        self.session = 0              # +1 on every (re)connect and board reset: machine position may have changed
+        self.limit_err = 0            # count of "error:15" (jog beyond the board's own soft limits)
         self.lock = threading.Lock()
         self.alive = True
         threading.Thread(target=self._connect_loop, daemon=True).start()
@@ -443,24 +458,43 @@ class Grbl:
                 continue
         return None
 
+    def _open(self):
+        if WIFI:
+            host, port = WIFI
+            if not host:
+                self.state = "No WiFi address set"
+                return None
+            self.state = "Connecting"
+            ser = serial.serial_for_url(f"socket://{host}:{port}", timeout=0.1, write_timeout=0.5)
+            self.net, self.port = True, host
+            return ser
+        port = self._find_port()
+        if not port:
+            self.state = "No machine found"
+            return None
+        ser = serial.Serial(port, BAUD, timeout=0.1, write_timeout=0.5)
+        self.net, self.port = False, port
+        return ser
+
     def _connect_loop(self):
         while self.alive:
             if self.ser is None:
                 self.state = "Searching"
-                port = self._find_port()
-                if port:
-                    try:
-                        self.ser = serial.Serial(port, BAUD, timeout=0.1, write_timeout=0.5)
-                        self.port = port
-                        self.msg = f"Connected on {port}"
-                        threading.Thread(target=self._reader, daemon=True).start()
-                        self.send("$I")
-                        self.send("$$")
-                    except (serial.SerialException, OSError) as e:
-                        self.msg = f"{port}: {e}"
-                        self.ser = None
-                else:
+                try:
+                    ser = self._open()
+                    if ser is None:
+                        time.sleep(2)
+                        continue
+                    self.ser = ser
+                    self.session += 1
+                    self.msg = f"Connected on {self.port}"
+                    threading.Thread(target=self._reader, daemon=True).start()
+                    self.send("$I")
+                    self.send("$$")
+                except (serial.SerialException, OSError, ValueError) as e:
+                    self.msg = f"{self.port or 'Connection'}: {e}"
                     self.state = "No machine found"
+                    self.ser = None
                     time.sleep(2)
                     continue
             self._write(b"?")
@@ -534,7 +568,11 @@ class Grbl:
             if fw == "Grbl 0.x":
                 self.msg = "Grbl 0.9 has no jogging - please update the board to Grbl 1.1 or newer"
             if not line.startswith("["):
+                self.session += 1
                 self.send("$$")
+        elif line == "error:15":
+            self.limit_err += 1
+            self.msg = "Jog stopped by the board's own soft limits (error:15)"
         elif line.startswith("error:") or line.startswith("ALARM:"):
             self.msg = line
         elif line.startswith("[MSG:"):
@@ -630,6 +668,15 @@ class Jogger:
         self.spindle_cmd = False
         self.spindle_off_due = None
         self.spindle_off_sent = -10.0
+        self.ref = None               # travel limit reference (machine position of the X min / Y min / Z top corner)
+        self.ref_session = None
+        self.ref_at = None
+        self.qpos = None              # machine position at the end of everything queued so far
+        self.q_seq = 0
+        self.clipped = set()
+        self.limit_err_seen = 0
+        self.rtz = None               # return to zero: [phase, targets]
+        self.rtz_lock = False
 
     def rumble(self, strength, ms):
         pad = self.pad_ref()
@@ -644,6 +691,61 @@ class Jogger:
         self.g.jog_cancel()
         self.streaming = False
         self.wait_seq = self.g.status_seq
+        self.qpos = None
+        self.clipped = set()
+        if self.rtz is not None:
+            self.rtz, self.rtz_lock = None, True
+            self.g.msg = "Return to zero stopped"
+
+    def lead(self):
+        return max(LEAD, WIFI_LEAD) if self.g.net else LEAD
+
+    # ---- travel limits: window from the reference corner, lost when the board restarts or reconnects
+    def window(self):
+        f = CFG["features"]
+        if not f["travel_limits"] or self.ref is None or self.ref_session != self.g.session:
+            return None
+        rx, ry, rz = self.ref
+        return (rx, ry, rz - f["travel_z"]), (rx + f["travel_x"], ry + f["travel_y"], rz)
+
+    def limits_state(self):
+        if not CFG["features"]["travel_limits"]:
+            return None
+        return self.window() is not None
+
+    # where the machine will be once everything queued has run (None while a cancelled jog is still braking)
+    def planned(self):
+        if self.qpos is not None and (self.g.state != "Idle" or self.g.status_seq <= self.q_seq + 1):
+            return self.qpos
+        if self.g.state == "Idle":
+            return self.g.mpos
+        return None
+
+    # shorten a move so it ends inside the window; buzz once per axis when it gets cut
+    def clip(self, base, d):
+        win = self.window()
+        if win is None:
+            return d
+        out = []
+        for i, (b, di, lo, hi) in enumerate(zip(base, d, *win)):
+            c = round(min(max(b + di, lo), hi) - b, 4)
+            if abs(c) < 0.0005:
+                c = 0.0
+            if abs(c - di) > 0.0005:
+                side = (i, di > 0)
+                if side not in self.clipped:
+                    self.clipped.add(side)
+                    self.rumble(0.7, 120)
+                    self.g.msg = f"{'XYZ'[i]}{'+' if di > 0 else '-'} travel limit reached"
+            else:
+                self.clipped = {c_ for c_ in self.clipped if c_[0] != i}
+            out.append(c)
+        return out
+
+    def send_move(self, base, d, feed):
+        self.g.send(f"$J=G91 G21 {' '.join(f'{a}{c:.4f}' for a, c in zip('XYZ', d) if c)} F{feed:.0f}")
+        self.qpos = tuple(b + c for b, c in zip(base, d))
+        self.q_seq = self.g.status_seq
 
     def disarm(self):
         self.armed = False
@@ -711,11 +813,21 @@ class Jogger:
             self.wait_seq = None
             self.streaming = True
             self.t_end = time.monotonic()
+            self.qpos = self.planned() or self.g.mpos
         now = time.monotonic()
         k = self.segment_time_scale(v)
-        while self.t_end < now + LEAD:
-            parts = [f"{ax}{c / 60.0 * SEG_DT:.4f}" for ax, c in zip("XYZ", v) if abs(c) >= 0.5]
-            self.g.send(f"$J=G91 G21 {' '.join(parts)} F{speed:.0f}")
+        while self.t_end < now + self.lead():
+            d = [round(c / 60.0 * SEG_DT, 4) if abs(c) >= 0.5 else 0.0 for c in v]
+            d = self.clip(self.qpos, d)
+            seg = math.sqrt(sum(c * c for c in d))
+            if seg == 0:
+                if self.pf:
+                    # no cancel: the queued moves end exactly at the limit, let them run out
+                    axis, sign = self.pf
+                    self.pf, self.streaming = None, False
+                    self.g.msg = f"Power feed stopped at the {axis}{'+' if sign > 0 else '-'} travel limit"
+                return
+            self.send_move(self.qpos, d, seg / SEG_DT * 60.0)
             self.t_end = max(self.t_end, now) + SEG_DT / k
 
     def update(self, s):
@@ -748,6 +860,8 @@ class Jogger:
                 self.disarm()
                 self.rumble(1.0, 120)
                 self.buzz_at = time.monotonic() + 0.25
+            elif s["VIEW"] and CFG["features"]["travel_limits"]:
+                self.ref_at = time.monotonic() + LIMIT_SET_HOLD
             elif self.g.state == "Alarm":
                 self.unlock_at = time.monotonic() + UNLOCK_HOLD
             else:
@@ -763,6 +877,12 @@ class Jogger:
                 self.g.unlock()
                 self.rumble(1.0, 400)
                 self.g.msg = "Unlocked - position may be off after a limit hit, re-home if you can"
+        if self.ref_at is not None:
+            if not (s["MENU"] and s["VIEW"]):
+                self.ref_at = None
+            elif time.monotonic() >= self.ref_at:
+                self.ref_at = None
+                self.set_reference()
         if down("R3"):
             self.axis_lock = not self.axis_lock
             self.rumble(0.5, 80)
@@ -795,13 +915,87 @@ class Jogger:
             if not self.g.ready():
                 self.g.msg = f"Not moving: machine state is {self.g.state}"
                 continue
-            dist = STEPS[step_key] * sign
-            self.g.send(f"$J=G91 G21 {axis}{dist:.3f} F{STEP_FEED}")
+            base = self.planned()
+            if base is None:
+                self.g.msg = "Not moving: wait until the machine has stopped"
+                continue
+            d = [0.0, 0.0, 0.0]
+            d["XYZ".index(axis)] = round(STEPS[step_key] * sign, 4)
+            d = self.clip(base, d)
+            if any(d):
+                self.send_move(base, d, STEP_FEED)
 
+        if CFG["features"]["return_to_zero"]:
+            if s["VIEW"] and s["A"]:
+                self.return_to_zero(s)
+                if self.rtz is not None:
+                    return
+            else:
+                self.rtz_lock = False
+                if self.rtz is not None:
+                    self.stop()
+                    self.rtz_lock = False
         v = (0.0, 0.0, 0.0) if s["VIEW"] else self.velocity(s)
         if self.hold and all(abs(c) < 1.0 for c in v) and not any(s[k] for k in DIR_KEYS):
             self.hold = False
         self.stream(v)
+
+    def set_reference(self):
+        if self.g.state != "Idle":
+            self.g.msg = f"Limits not set: machine state is {self.g.state}"
+            return
+        self.ref, self.ref_session = self.g.mpos, self.g.session
+        f = CFG["features"]
+        self.rumble(1.0, 400)
+        self.g.msg = (f"Travel limits set from here: X +{f['travel_x']:g}, Y +{f['travel_y']:g}, "
+                      f"Z -{f['travel_z']:g} mm")
+
+    # return to zero (hold View + A): Z up to the safe height, X / Y to 0, Z down to 0, streamed like a jog
+    def return_to_zero(self, s):
+        if self.rtz is None:
+            if self.rtz_lock or self.hold or self.pf:
+                return
+            base = self.planned()
+            if self.g.state != "Idle" or base is None or (
+                    self.wait_seq is not None and self.g.status_seq <= self.wait_seq + 1):
+                return
+            self.wait_seq = None
+            ox, oy, oz = self.g.wco
+            z_safe = oz + max(base[2] - oz, CFG["features"]["safe_height"])
+            win = self.window()
+            if win is not None and z_safe > win[1][2] + 0.0005:
+                self.rtz_lock = True
+                self.rumble(0.7, 120)
+                self.g.msg = "Return to zero off: safe height is above the Z travel limit"
+                return
+            self.rtz = [0, [((base[0], base[1], z_safe), TRIG_MAX), ((ox, oy, z_safe), LS_MAX),
+                            ((ox, oy, oz), TRIG_MAX)]]
+            self.qpos, self.streaming, self.t_end = base, True, time.monotonic()
+            self.g.msg = "Returning to zero"
+        now = time.monotonic()
+        phase, targets = self.rtz
+        while phase < len(targets) and self.t_end < now + self.lead():
+            target, speed = targets[phase]
+            d = [t - q for t, q in zip(target, self.qpos)]
+            dist = math.sqrt(sum(c * c for c in d))
+            if dist < 0.0005:
+                phase += 1
+                continue
+            step = min(dist, speed / 60.0 * SEG_DT)
+            d = self.clip(self.qpos, [round(c / dist * step, 4) for c in d] if step < dist else d)
+            seg = math.sqrt(sum(c * c for c in d))
+            if seg == 0:
+                self.stop()
+                self.g.msg = "Return to zero stopped at a travel limit"
+                return
+            k = self.segment_time_scale([c / SEG_DT * 60.0 for c in d])
+            self.send_move(self.qpos, d, speed)
+            self.t_end = max(self.t_end, now) + seg / (speed / 60.0) / k
+        self.rtz[0] = phase
+        if phase == len(targets) and self.g.state == "Idle" and self.g.status_seq > self.q_seq + 1:
+            self.rtz, self.rtz_lock, self.streaming = None, True, False
+            self.rumble(1.0, 400)
+            self.g.msg = "At zero"
 
     def spindle_running(self):
         recently_off = time.monotonic() - self.spindle_off_sent < 1.5
@@ -814,6 +1008,9 @@ class Jogger:
             self.spindle_off_due = time.monotonic() + SPINDLE_OFF_DELAY
 
     def tick(self):
+        if self.g.limit_err != self.limit_err_seen:
+            self.limit_err_seen = self.g.limit_err
+            self.rumble(0.7, 120)
         if self.spindle_off_due is None:
             return
         if time.monotonic() >= self.spindle_off_due and self.g.state == "Idle" and not self.streaming:
@@ -927,6 +1124,8 @@ class Jogger:
             return f"ALARM - hold {NAMES['MENU']} 2 s to unlock", BAD
         if self.pf:
             return "POWER FEED      STOP = <B>", BAD
+        if self.rtz is not None:
+            return "RETURN TO ZERO      release to stop", ACC
         if self.hold:
             return "STOPPED - release all to jog again", BAD
         if any(abs(c) >= 1.0 for c in self.v):
@@ -1308,13 +1507,17 @@ def draw_panel(scr, g, j, s, font, fs, big):
     col = OKC if g.state in ("Idle", "Jog") else (BAD if g.state in ("Alarm", "Disconnected", "No machine found") else ACC)
     st = font.render(g.state, True, col)
     scr.blit(st, (300 * Z, y0 + 4 * Z))
+    lim = j.limits_state()
+    if lim is not None:
+        t = bold_small().render("LIMITS SET" if lim else "LIMITS NOT SET", True, OKC if lim else BAD)
+        scr.blit(t, t.get_rect(topright=(690 * Z, y0 + 10 * Z)))
     info = "   ·   ".join(x for x in (g.port or "-", g.fw, PAD_NAME[0]) if x)
     port = fs.render(info, True, DIM)
     scr.blit(port, (300 * Z, y0 + 40 * Z), pygame.Rect(0, 0, 390 * Z, 30 * Z))
 
     for i, (name, v) in enumerate(zip("XYZ", g.work_pos())):
         y = y0 + i * 42 * Z
-        scr.blit(font.render(name, True, DIM), (700 * Z, y + 2 * Z))
+        scr.blit(font.render(name, True, DIM), (720 * Z, y + 2 * Z))
         val = big.render(f"{v:.3f}", True, TXT)
         scr.blit(val, val.get_rect(topright=(CW - 40 * Z, y)))
 
@@ -1322,15 +1525,15 @@ def draw_panel(scr, g, j, s, font, fs, big):
         y = y0 + 3 * 42 * Z
         if "rpm" not in _BOLD:
             _BOLD["rpm"] = pygame.font.SysFont("consolas", 26 * Z, bold=True)
-        scr.blit(font.render("S", True, DIM), (700 * Z, y + 2 * Z))
+        scr.blit(font.render("S", True, DIM), (720 * Z, y + 2 * Z))
         if j.spindle_off_due is not None:
             txt, col = "STOPPING", BAD
         elif g.spindle_on or j.spindle_cmd:
             txt, col = f"{g.spindle_rpm} rpm", ACC
             if "ov" not in _BOLD:
                 _BOLD["ov"] = pygame.font.SysFont("consolas", 21 * Z, bold=True)
-            ov = _BOLD["ov"].render(f"{g.spindle_ov} %", True, ACC)
-            scr.blit(ov, (740 * Z, y + 7 * Z))
+            ov = _BOLD["ov"].render(f"{g.spindle_ov}%", True, ACC)
+            scr.blit(ov, (750 * Z, y + 7 * Z))
         else:
             txt, col = "off", DIM
         t = _BOLD["rpm"].render(txt, True, col)
@@ -1369,7 +1572,9 @@ def control_texts():
         "RT": [f"{sg(SZ)} Variable Speed"],
         "LB": [f"{sg(lb)} Constant Speed", "With Step Button: 1 Step"],
         "RB": [f"{sg(rb)} Constant Speed", "With Step Button: 1 Step"],
-        "VIEW": ["+ Direction: Zero Axis", "Hold: Centre (X / Y)"],
+        "VIEW": ["+ Direction: Zero Axis", "Hold: Centre (X / Y)"]
+                + (["+ <A> (Hold): Return to Zero"] if CFG["features"]["return_to_zero"] else [])
+                + ([f"+ {NAMES['MENU']} (Hold): Set Limits"] if CFG["features"]["travel_limits"] else []),
         "MENU": ["Arm / Disarm", "Alarm: Hold 2 s = Unlock"],
         "LS": ["X / Y Jog, Fast"] + (["Click: Spindle (See Below)"] if CFG["features"]["spindle"] else []),
         "RS": ["X / Y Jog, Fine", "Click: Axis Lock"],
@@ -1513,6 +1718,7 @@ class Settings:
             ("head", "CONNECTION"),
             ("choice", "connection", "com_port", "Port"),
             ("num", "connection", "baud", "Baud Rate"),
+            ("text", "connection", "wifi_address", "WiFi Address"),
             ("head", "CONTROLLER"),
             ("choice", "controller", "layout", "Layout"),
             ("num", "controller", "stick_deadzone", "Stick Deadzone"),
@@ -1540,6 +1746,12 @@ class Settings:
             ("bool", "features", "power_feed", "Enable Power Feed"),
             ("bool", "features", "spindle", "Enable Spindle Control"),
             ("num", "features", "spindle_rpm", "Spindle Speed  (rpm)"),
+            ("bool", "features", "travel_limits", "Enable Travel Limits"),
+            ("num", "features", "travel_x", "Travel X  (mm)"),
+            ("num", "features", "travel_y", "Travel Y  (mm)"),
+            ("num", "features", "travel_z", "Travel Z  (mm)"),
+            ("bool", "features", "return_to_zero", "Enable Return to Zero"),
+            ("num", "features", "safe_height", "Safe Height  (mm)"),
             ("head", "CUSTOMIZE UI"),
             ("color", "ui", "background", "Background"),
             ("color", "ui", "accent", "Accent Colour"),
@@ -1597,7 +1809,8 @@ class Settings:
                     rrect(scr, r, None, val_col, 2 * Z, 4 * Z)
                 hit(r, it)
             else:
-                r = pygame.Rect(xr - self.BOX_W * Z, Y(y), self.BOX_W * Z, self.BOX_H * Z)
+                bw = 170 if kind == "text" else self.BOX_W
+                r = pygame.Rect(xr - bw * Z, Y(y), bw * Z, self.BOX_H * Z)
                 self.box(scr, r, sec, key, fs, val_col)
                 hit(r, it)
             y += self.ROW
@@ -1608,6 +1821,20 @@ class Settings:
             if key == "spindle":
                 col = BAD if CFG["features"]["spindle"] else DIM
                 scr.blit(rich(fs, "Hold L3: On,  L3 + <B>: Off", col, sym_color=col), (x0, Y(y)))
+                y += 24
+            if key == "wifi_address":
+                scr.blit(fs.render("FluidNC only, used when Port = WiFi", True, DIM), (x0, Y(y)))
+                y += 24
+            if key == "travel_limits":
+                col = BAD if CFG["features"]["travel_limits"] else DIM
+                for line in ("Set: jog to lowest X / Y with Z at the top,",
+                             f"then hold {NAMES['VIEW']} + {NAMES['MENU']} (disarmed)"):
+                    scr.blit(fs.render(line, True, col), (x0, Y(y)))
+                    y += 22
+                y += 2
+            if key == "return_to_zero":
+                col = BAD if CFG["features"]["return_to_zero"] else DIM
+                scr.blit(rich(fs, f"Hold {NAMES['VIEW']} + <A>: moves while held", col, sym_color=col), (x0, Y(y)))
                 y += 24
             if key == "disable_limits" and (CFG["safety"]["disable_limits"] or self.confirm == "limits"):
                 txt = ("Click again to turn the limits off" if self.confirm == "limits"
@@ -1749,11 +1976,11 @@ class Settings:
             if key == "layout":
                 opts = list(LIMITS[sec][key])
             else:
-                opts = ["auto"] + [p.device for p in serial.tools.list_ports.comports()]
+                opts = ["auto"] + [p.device for p in serial.tools.list_ports.comports()] + ["WiFi"]
             cur = CFG[sec][key]
             i = opts.index(cur) if cur in opts else 0
             self.set(sec, key, opts[(i + (1 if button != 3 else -1)) % len(opts)])
-        elif kind == "num":
+        elif kind in ("num", "text"):
             self.editing = (hit[1], hit[2])
             v = CFG[hit[1]][hit[2]]
             self.text = f"{v:g}" if isinstance(v, float) else str(v)
@@ -1768,6 +1995,9 @@ class Settings:
             self.editing = None
         elif e.key == pygame.K_BACKSPACE:
             self.text = self.text[:-1]
+        elif self.editing == ("connection", "wifi_address"):
+            if e.unicode and (e.unicode.isalnum() or e.unicode in ".:-_") and len(self.text) < 40:
+                self.text += e.unicode
         elif e.unicode and e.unicode in "0123456789.,-" and len(self.text) < 10:
             self.text += "." if e.unicode == "," else e.unicode
         self.version += 1
@@ -1776,6 +2006,9 @@ class Settings:
         sec, key = self.editing
         self.editing = None
         self.version += 1
+        if LIMITS[sec][key] is str:
+            self.set(sec, key, self.text.strip())
+            return
         try:
             v = float(self.text)
         except ValueError:
@@ -2113,7 +2346,8 @@ def main():
         mx, my = to_full(pygame.mouse.get_pos())
         hover_ctrl = pygame.mouse.get_focused() and CTRL_BTN.collidepoint(mx - PANEL_W * Z, my)
         view = (hover_ctrl, settings.version, PAD_NAME[0], grbl.fw, jog.pf, jog.axis_lock, len(jog.zero_press), state, jog.armed, jog.prepped, jog.hold, tuple(round(c) for c in jog.v), grbl.state, grbl.mpos, grbl.wco, grbl.log_n, LOG_SCROLL[0], grbl.port,
-                grbl.spindle_on, grbl.spindle_rpm, grbl.spindle_ov, jog.spindle_cmd, jog.spindle_off_due)
+                grbl.spindle_on, grbl.spindle_rpm, grbl.spindle_ov, jog.spindle_cmd, jog.spindle_off_due,
+                jog.limits_state(), jog.rtz is not None)
         now = time.monotonic()
         if view != last and now - last_draw > 1 / 30:
             last, last_draw = view, now
